@@ -1,5 +1,11 @@
 # News / Release Notes
 
+## 0.6.1
+
+**2026-Oct-29**
+
+- Rebuild the container with Ubuntu's patched Brotli package to address HTTP2Shell (CVE-2026-111497).
+
 ## 0.6.0
 
 **2026-Sep-04**
