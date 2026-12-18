@@ -1,13 +1,14 @@
 import os
+import tempfile
 from datetime import datetime, timedelta
 from functools import lru_cache
 
-from flask import Response, current_app, stream_with_context
+from flask import Response, current_app, request
 from hydromosaic.database import Outlet, Timeseries, Variable, Scenario, Model, Datafile
 from netCDF4 import Dataset
+from werkzeug.wsgi import wrap_file
 from hms import get_app_session
-
-ROW_CHUNK_SIZE = int(os.getenv("HMS_NETCDF_ROW_CHUNK_SIZE", "4096"))
+from hms.api.netcdf import dataset_lock
 
 
 def time_string(reference, units, increment):
@@ -38,7 +39,7 @@ def basin_name_index_map(parent_dir):
         if not entry.is_file() or not entry.name.endswith((".nc")):
             continue
 
-        with Dataset(entry.path) as nc:
+        with dataset_lock, Dataset(entry.path) as nc:
             basin_names = nc.variables.get("basin_name")
             if basin_names is None:
                 continue
@@ -94,34 +95,40 @@ def timeseries_data(subid, ts_id):
         f"\n"
     )
 
-    @stream_with_context
-    def generate_rows():
-        yield metadata
+    basin_indexes = basin_name_index_map(os.path.dirname(filename))
+    with dataset_lock, Dataset(filename) as nc:
+        data_variable = nc.variables[variable_name]
+        units = data_variable.units
+        basin_names = nc.variables["basin_name"]
+        outlet_index = basin_indexes[subid]
+        basin_name = basin_name_string(basin_names[outlet_index])
+        if basin_name != subid:
+            current_app.logger.warning(
+                "Cached basin index mismatch for subid %s in %s; rebuilding from file",
+                subid,
+                filename,
+            )
+            outlet_index = basin_name_index_map_from_values(basin_names)[subid]
 
-        with Dataset(filename) as nc:
-            yield f"Time, {variable_name} ({nc.variables[variable_name].units})\n"
+        time_variable = nc.variables["time"]
+        time_units_string = time_variable.units
+        time_values = time_variable[:]
+        data_values = data_variable[:, outlet_index]
 
-            basin_names = nc.variables["basin_name"]
-            outlet_index = basin_name_index_map(os.path.dirname(filename))[subid]
-            basin_name = basin_name_string(basin_names[outlet_index])
-            if basin_name != subid:
-                current_app.logger.warning(
-                    "Cached basin index mismatch for subid %s in %s; rebuilding from file",
-                    subid,
-                    filename,
-                )
-                outlet_index = basin_name_index_map_from_values(basin_names)[subid]
+    reference_time, time_units = time_reference_and_units(time_units_string)
+    csv_file = tempfile.TemporaryFile(mode="w+b")
+    try:
+        csv_file.write(metadata.encode("utf-8"))
+        csv_file.write(f"Time, {variable_name} ({units})\n".encode("utf-8"))
+        for time_value, data_value in zip(time_values, data_values):
+            timestamp = time_string(reference_time, time_units, time_value)
+            csv_file.write(f"{timestamp}, {data_value}\n".encode("utf-8"))
 
-            time_variable = nc.variables["time"]
-            reference_time, time_units = time_reference_and_units(time_variable.units)
-            num_rows = len(time_variable)
-
-            for start in range(0, num_rows, ROW_CHUNK_SIZE):
-                stop = min(start + ROW_CHUNK_SIZE, num_rows)
-                time_values = time_variable[start:stop]
-                data_values = nc.variables[variable_name][start:stop, outlet_index]
-
-                for time_value, data_value in zip(time_values, data_values):
-                    yield f"{time_string(reference_time, time_units, time_value)}, {data_value}\n"
-
-    return Response(generate_rows(), mimetype="text/csv")
+        content_length = csv_file.tell()
+        csv_file.seek(0)
+        response = Response(wrap_file(request.environ, csv_file), mimetype="text/csv")
+        response.content_length = content_length
+    except BaseException:
+        csv_file.close()
+        raise
+    return response
