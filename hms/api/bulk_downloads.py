@@ -9,6 +9,7 @@ from netCDF4 import Dataset
 
 from hms import get_app_session
 from hms.api.data import basin_name_index_map_from_values
+from hms.api.netcdf import dataset_lock
 
 CHUNK_SIZE = int(os.getenv("HMS_NETCDF_ROW_CHUNK_SIZE", "4096"))
 
@@ -73,7 +74,7 @@ def bulk_downloads(body):
     source_path = Path(filename).resolve()
     output_path = None
     try:
-        with Dataset(source_path) as source:
+        with dataset_lock, Dataset(source_path) as source:
             time = source.variables["time"]
             basin_name = source.variables["basin_name"]
             data = source.variables[body["variable"]]
