@@ -70,7 +70,12 @@ def bulk_downloads(body):
         None,
     )
     if filename is None:
-        return {"detail": "No Datafile contains all requested subids."}, 422
+        # Connexion needs the media type when an operation declares several.
+        return (
+            {"detail": "No Datafile contains all requested subids."},
+            422,
+            {"Content-Type": "application/json"},
+        )
     source_path = Path(filename).resolve()
     output_path = None
     try:
@@ -134,5 +139,7 @@ def bulk_downloads(body):
         download_name=download_name,
         conditional=False,
     )
+    # Let Werkzeug close the response and run the temporary-file callback.
+    response.direct_passthrough = False
     response.call_on_close(lambda: os.unlink(output_path))
     return response

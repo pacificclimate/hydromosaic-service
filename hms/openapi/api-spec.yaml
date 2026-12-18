@@ -53,6 +53,22 @@ paths:
               schema:
                 type: string
                 format: binary
+        400:
+          description: The request body does not satisfy the bulk download schema.
+          content:
+            application/problem+json:
+              schema:
+                type: object
+        422:
+          description: No matching data file contains every requested outlet.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail:
+                    type: string
   /outlets:
     get:
       summary: list all available outlets
@@ -257,6 +273,7 @@ components:
           description: Outlet subIDs selected by CHYP/BBOX
           type: array
           minItems: 1
+          uniqueItems: true
           items:
             type: string
             minLength: 1
